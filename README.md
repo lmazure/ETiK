@@ -138,21 +138,21 @@ Set in the environment before starting Claude Code:
 
 | Variable | Value |
 |---|---|
-| `GITLAB_TOKEN` | A GitLab token with the `api` scope on the SquashTM staging project |
+| `GITLAB_TOKEN` | A GitLab token with the `api` scope on the SquashTM staging project and on `squash-tm-api-rest` |
 | `MEMORY_AGENT_TOKEN` | An agent token of the store `squashtm` (the `memory` MCP server refuses the viewer token) |
 | `MEMORY_TOKEN` | A memory server token that reads the store, for `gitlab-publish` (the viewer token is enough) |
 | `MEMORY_URL` | Optional, `http://localhost:9501` by default |
 | `ANALYST_TOKEN` | The `ANALYST_TOKEN` of `analyst_server/.env` |
 | `ANALYST_URL` | Optional, `http://localhost:9502` by default |
 
-Then ask, e.g. "sync /sessions/042/ with GitLab" or "sync /sessions/042/issues/007/issue.md with GitLab". For each issue report, the `gitlab-sync` skill searches GitLab, closed issues included, and proposes in one table:
+Then ask, e.g. "sync /sessions/042/ with GitLab" or "sync /sessions/042/issues/007/issue.md with GitLab". The issues go to the SquashTM staging project, except the bugs of the public REST API and of its documentation, which go to `squash-tm-api-rest` (the skill proposes the project, you decide). For each issue report, the `gitlab-sync` skill searches GitLab, closed issues included, and proposes in one table:
 
 - a comment on an open issue that describes the same bug, with what the report adds;
 - a new issue otherwise, linked to the related issues (a closed issue describing the same bug is a possible regression).
 
 It shows the analyst's investigation of each report when the tester asked for one (whether the code confirms the problem), asks you the priority, team, security and draft flags of each new issue, then creates the issues and posts the comments with their screenshots (`gitlab-publish`), and records the GitLab URL in the metadata of the issue report (`gitlab_issue`, `gitlab_link`). A report that already has a URL is skipped, and `gitlab-publish` refuses to publish it again. If you want, it then posts the investigation on the issue, after you review it (`gitlab-post-analysis`).
 
-Before anything is published, `gitlab-publish check` lists what GitLab would turn into links or notifications in the text: mentions (`@name`), references to issues and merge requests (`#N`, `!N`, which add a "mentioned in" note on the target), labels, milestones. Those the text does not mean, such as a request number `#45` or an issue of another project written `#464`, are put in backticks or rewritten after you approve.
+Before anything is published, `gitlab-publish check` lists what GitLab would turn into links or notifications in the text: mentions (`@name`), references to issues and merge requests (`#N`, `!N`, which add a "mentioned in" note on the target), labels, milestones. Those the text does not mean, such as a request number `#45` or an issue of another project written `#464`, are put in backticks or rewritten after you approve. A bare `#N` means an issue of the project the text is posted in, so `check` is run for that project.
 
 For a Session, it can also post the Session log on an issue you choose, e.g. the issue whose fix the Session verified: the log, collapsed, with its screenshots, after you review it.
 

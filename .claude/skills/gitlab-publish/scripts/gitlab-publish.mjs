@@ -5,17 +5,20 @@ import { posix } from "path";
 import { pathToFileURL } from "url";
 import { parseArgs } from "util";
 
-const GITLAB_URL = "https://gitlab.com";
-const PROJECT    = "henixdevelopment/squash/squash-tm/core/squashtest-tm-staging";
-const PRIORITIES = ["Highest", "High", "Medium", "Low", "Lowest"];
-const TEAMS      = ["AI", "Performance", "TestManagement", "PCI"];
+const GITLAB_URL      = "https://gitlab.com";
+const DEFAULT_PROJECT = "henixdevelopment/squash/squash-tm/core/squashtest-tm-staging";
+const PRIORITIES      = ["Highest", "High", "Medium", "Low", "Lowest"];
+const TEAMS           = ["AI", "Performance", "TestManagement", "PCI"];
 
 const USAGE = [
   "Usage:",
   "  gitlab-publish.mjs issue <memory path of issue.md> --memory-url <url> --store <store> --priority <Highest|High|Medium|Low|Lowest>",
-  "                     [--team <AI|Performance|TestManagement|PCI>] [--security] [--draft] [--related <iid|group/project#iid|issue URL>]... [--display]",
-  "  gitlab-publish.mjs note --iid <iid> --body-file <local file> --memory-url <url> --store <store> [--media-base <memory folder>] [--display]",
-  "  gitlab-publish.mjs check (--body-file <local file> | <memory path> --memory-url <url> --store <store>)",
+  "                     [--team <AI|Performance|TestManagement|PCI>] [--security] [--draft] [--related <iid|group/project#iid|issue URL>]...",
+  "                     [--project <group/project>] [--display]",
+  "  gitlab-publish.mjs note --iid <iid> --body-file <local file> --memory-url <url> --store <store> [--media-base <memory folder>]",
+  "                     [--project <group/project>] [--display]",
+  "  gitlab-publish.mjs check (--body-file <local file> | <memory path> --memory-url <url> --store <store>) [--project <group/project>]",
+  `The project is ${DEFAULT_PROJECT} unless --project gives another one.`,
 ].join("\n");
 
 const MEDIA_TYPES = { ".png": "image/png", ".webm": "video/webm" };
@@ -43,6 +46,7 @@ function parseCli() {
       options: {
         "memory-url": { type: "string" },
         store:        { type: "string" },
+        project:      { type: "string" },
         display:      { type: "boolean", default: false },
         ...(command === "issue" ? {
           priority: { type: "string" },
@@ -68,8 +72,9 @@ function parseCli() {
   if (!token) fail("GITLAB_TOKEN environment variable is not set");
   const memoryToken = process.env.MEMORY_TOKEN;
   if (!memoryToken) fail("MEMORY_TOKEN environment variable is not set");
+  const project = parseProject(values.project);
   const common = {
-    command, token, display: values.display,
+    command, token, project, display: values.display,
     memory: { url: values["memory-url"].replace(/\/+$/, ""), store: values.store, token: memoryToken },
   };
 
@@ -89,7 +94,7 @@ function parseCli() {
       if (!team) fail(`invalid team "${values.team}" (expected one of ${TEAMS.join(", ")})`);
     }
 
-    const related = values.related.map(parseRelated);
+    const related = values.related.map(r => parseRelated(r, project));
     return { ...common, file, priority, team, security: values.security, draft: values.draft, related };
   }
 
@@ -107,16 +112,19 @@ function parseCheckCli(args) {
   try {
     parsed = parseArgs({
       args, allowPositionals: true, strict: true,
-      options: { "memory-url": { type: "string" }, store: { type: "string" }, "body-file": { type: "string" } },
+      options: {
+        "memory-url": { type: "string" }, store: { type: "string" }, "body-file": { type: "string" }, project: { type: "string" },
+      },
     });
   } catch (e) {
     fail(`${e.message}\n${USAGE}`);
   }
   const { values, positionals } = parsed;
+  const project = parseProject(values.project);
   const bodyFile = values["body-file"];
   if (bodyFile !== undefined) {
     if (positionals.length !== 0) fail(`give either --body-file or a memory path, not both\n${USAGE}`);
-    return { command: "check", bodyFile };
+    return { command: "check", project, bodyFile };
   }
   if (positionals.length !== 1) fail(`expected --body-file or exactly one memory path\n${USAGE}`);
   const file = positionals[0];
@@ -126,9 +134,19 @@ function parseCheckCli(args) {
   const memoryToken = process.env.MEMORY_TOKEN;
   if (!memoryToken) fail("MEMORY_TOKEN environment variable is not set");
   return {
-    command: "check", file,
+    command: "check", project, file,
     memory: { url: values["memory-url"].replace(/\/+$/, ""), store: values.store, token: memoryToken },
   };
+}
+
+/** The full path of a GitLab project (`group/sub/project`); the default project when absent. */
+function parseProject(value) {
+  if (value === undefined) return DEFAULT_PROJECT;
+  const path = value.replace(/^https:\/\/gitlab\.com\//, "").replace(/\/+$/, "");
+  if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(path) || path.includes("/-")) {
+    fail(`invalid project for --project (expected its full path, e.g. henixdevelopment/squash/squash-tm/tm-plugin/api/squash-tm-api-rest): ${value}`);
+  }
+  return path;
 }
 
 function parseIid(value, flag) {
@@ -138,19 +156,20 @@ function parseIid(value, flag) {
 }
 
 /**
- * A related issue: "1234" or "#1234" in the project, "group/project#1234" or a GitLab issue URL
+ * A related issue: "1234" or "#1234" in `project`, "group/project#1234" or a GitLab issue URL
  * (".../-/issues/1234" or ".../-/work_items/1234") in any project.
  */
-function parseRelated(value) {
+function parseRelated(value, project = DEFAULT_PROJECT) {
   const url = value.match(/^https:\/\/gitlab\.com\/([^?#]+?)\/-\/(?:issues|work_items)\/([1-9][0-9]*)\/?(?:[?#].*)?$/);
   const ref = url ?? value.match(/^([\w.-]+(?:\/[\w.-]+)+)#([1-9][0-9]*)$/);
   if (ref) return { project: ref[1], iid: ref[2] };
   if (value.includes("/")) fail(`invalid issue for --related (expected 1234, #1234, group/project#1234 or an issue URL): ${value}`);
-  return { project: PROJECT, iid: parseIid(value, "--related") };
+  return { project, iid: parseIid(value, "--related") };
 }
 
-function issueRef({ project, iid }) {
-  return project === PROJECT ? `#${iid}` : `${project}#${iid}`;
+/** `#12` in `project`, `group/project#12` elsewhere. */
+function issueRef({ project: target, iid }, project) {
+  return target === project ? `#${iid}` : `${target}#${iid}`;
 }
 
 /** GET on the store's REST API; fails with the server's message. */
@@ -245,12 +264,12 @@ const GITLAB_ITEM_URL_RE =
   /^https?:\/\/gitlab\.com\/(?:groups\/)?(.+?)\/-\/(issues|work_items|merge_requests|epics|snippets)\/(\d+)/;
 const URL_SIGILS = { issues: "#", work_items: "#", merge_requests: "!", epics: "&", snippets: "$" };
 
-/** An item URL of gitlab.com, as `#12` in the project or `group/project#12` elsewhere; null for any other URL. */
-function gitlabItemRef(url) {
+/** An item URL of gitlab.com, as `#12` in `project` or `group/project#12` elsewhere; null for any other URL. */
+function gitlabItemRef(url, project) {
   const m = url.match(GITLAB_ITEM_URL_RE);
   if (!m) return null;
   const sigil = URL_SIGILS[m[2]];
-  return m[1] === PROJECT && sigil !== "&" ? `${sigil}${m[3]} (URL)` : `${m[1]}${sigil}${m[3]} (URL)`;
+  return m[1] === project && sigil !== "&" ? `${sigil}${m[3]} (URL)` : `${m[1]}${sigil}${m[3]} (URL)`;
 }
 
 /**
@@ -291,8 +310,11 @@ function proseLines(text) {
   return lines;
 }
 
-/** The GitLab references and quick actions of a Markdown text: [{ category, ref, line }], line being 1-based. */
-function findReferences(text) {
+/**
+ * The GitLab references and quick actions of a Markdown text, posted in `project`: [{ category, ref, line }], line being 1-based.
+ * A URL of an item of `project` is shown short (`#12 (URL)`), like a bare `#12`, which GitLab resolves in `project`.
+ */
+function findReferences(text, project = DEFAULT_PROJECT) {
   const found = proseLines(text).flatMap((raw, i) => {
     const line = i + 1;
     const refs = [];
@@ -301,7 +323,7 @@ function findReferences(text) {
     if (task) refs.push({ category: "other", ref: `task box ${task[1]}`, line });
     // Links and URLs: an item URL is a reference; the rest of a link (its text included) is not scanned.
     const urlRef = (url) => {
-      const ref = gitlabItemRef(url);
+      const ref = gitlabItemRef(url, project);
       if (ref) refs.push({ category: "item", ref, line });
       return " ";
     };
@@ -332,11 +354,11 @@ function groupReferences(refs) {
   return groups;
 }
 
-/** The report printed by `check`. */
-function formatReferences(refs, what) {
+/** The report printed by `check`, for a text posted in `project`. */
+function formatReferences(refs, what, project = DEFAULT_PROJECT) {
   const groups = groupReferences(refs);
   if (!groups.size) return `No GitLab reference, mention or quick action outside code in ${what}.\n`;
-  const out = [`GitLab references outside code in ${what}:`];
+  const out = [`GitLab references outside code in ${what}, if posted in ${project} (where #N and !N are its own items):`];
   for (const [category, byRef] of groups) {
     out.push("", `${REFERENCE_CATEGORIES[category]}:`);
     const width = Math.min(40, Math.max(...[...byRef.keys()].map(r => r.length)));
@@ -347,9 +369,9 @@ function formatReferences(refs, what) {
   return `${out.join("\n")}\n`;
 }
 
-/** One stderr line per category, printed after a publication. */
-function reportReferences(text) {
-  for (const [category, byRef] of groupReferences(findReferences(text))) {
+/** One stderr line per category, printed after a publication in `project`. */
+function reportReferences(text, project) {
+  for (const [category, byRef] of groupReferences(findReferences(text, project))) {
     if (category === "quick") continue;
     process.stderr.write(`Info: ${REFERENCE_CATEGORIES[category].split(":")[0].toLowerCase()} in the posted text: ${[...byRef.keys()].join(", ")}\n`);
   }
@@ -404,7 +426,7 @@ async function withUploadedMedia(opts, body, baseDir) {
   }
   const urls = new Map();
   for (const [path, data] of media) {
-    urls.set(path, await uploadMedia(opts.token, path, data));
+    urls.set(path, await uploadMedia(opts.token, opts.project, path, data));
   }
   return replaceMedia(body, baseDir, urls).trimEnd();
 }
@@ -432,12 +454,14 @@ async function gitlab(token, method, path, body) {
   return json;
 }
 
-const projectPath = encodeURIComponent(PROJECT);
+/** The `/projects/:id` part of an API path. */
+const projectApi = (project) => `/projects/${encodeURIComponent(project)}`;
 
-async function uploadMedia(token, path, data) {
+/** Uploads a file to `project`: its URL is relative to that project, so it works only in a text posted there. */
+async function uploadMedia(token, project, path, data) {
   const form = new FormData();
   form.append("file", new Blob([data], { type: MEDIA_TYPES[posix.extname(path).toLowerCase()] }), posix.basename(path));
-  const { url } = await gitlab(token, "POST", `/projects/${projectPath}/uploads`, form);
+  const { url } = await gitlab(token, "POST", `${projectApi(project)}/uploads`, form);
   return url;
 }
 
@@ -459,15 +483,15 @@ function checkIssue(issue, labels, { security, draft }) {
   for (const w of warnings) process.stderr.write(`Warning: ${w}\n`);
 }
 
-/** Links the new issue to each related one; a failure is only a warning, since the issue exists. */
-async function linkRelated(token, iid, related) {
+/** Links the new issue of `project` to each related one; a failure is only a warning, since the issue exists. */
+async function linkRelated(token, project, iid, related) {
   for (const target of related) {
     try {
-      await gitlab(token, "POST", `/projects/${projectPath}/issues/${iid}/links`, JSON.stringify({
+      await gitlab(token, "POST", `${projectApi(project)}/issues/${iid}/links`, JSON.stringify({
         target_project_id: target.project, target_issue_iid: target.iid, link_type: "relates_to",
       }));
     } catch (e) {
-      process.stderr.write(`Warning: not linked to ${issueRef(target)}: ${e.message}\n`);
+      process.stderr.write(`Warning: not linked to ${issueRef(target, project)}: ${e.message}\n`);
     }
   }
 }
@@ -510,13 +534,15 @@ async function publishIssue(opts) {
     ...(opts.security ? ["Security"] : []),
   ];
 
+  // Fails on an unknown project, or one the token cannot reach, before anything is uploaded.
+  await gitlab(opts.token, "GET", projectApi(opts.project));
   const description = `${await withUploadedMedia(opts, body, baseDir)}\n\n${quickActions(labels, opts)}\n`;
-  const issue = await gitlab(opts.token, "POST", `/projects/${projectPath}/issues`,
+  const issue = await gitlab(opts.token, "POST", `${projectApi(opts.project)}/issues`,
     JSON.stringify({ title, description }));
 
   checkIssue(issue, labels, opts);
-  await linkRelated(opts.token, issue.iid, opts.related);
-  reportReferences(doc.content);
+  await linkRelated(opts.token, opts.project, issue.iid, opts.related);
+  reportReferences(doc.content, opts.project);
   return issue.web_url;
 }
 
@@ -531,10 +557,10 @@ async function publishNote(opts) {
   rejectQuickActions(body, opts.bodyFile);
   collectMedia(body, opts.mediaBase); // fails on a relative reference without --media-base
   // Fails on an unknown issue before anything is uploaded.
-  const issue = await gitlab(opts.token, "GET", `/projects/${projectPath}/issues/${opts.iid}`);
-  const note = await gitlab(opts.token, "POST", `/projects/${projectPath}/issues/${opts.iid}/notes`,
+  const issue = await gitlab(opts.token, "GET", `${projectApi(opts.project)}/issues/${opts.iid}`);
+  const note = await gitlab(opts.token, "POST", `${projectApi(opts.project)}/issues/${opts.iid}/notes`,
     JSON.stringify({ body: `${await withUploadedMedia(opts, body, opts.mediaBase)}\n` }));
-  reportReferences(body);
+  reportReferences(body, opts.project);
   return `${issue.web_url}#note_${note.id}`;
 }
 
@@ -546,13 +572,13 @@ async function check(opts) {
     } catch (e) {
       fail(`cannot read ${opts.bodyFile}: ${e.message}`);
     }
-    return formatReferences(findReferences(body), opts.bodyFile);
+    return formatReferences(findReferences(body, opts.project), opts.bodyFile, opts.project);
   }
   const doc = await readBug(opts.memory, opts.file);
-  return formatReferences(findReferences(doc.content), opts.file);
+  return formatReferences(findReferences(doc.content, opts.project), opts.file, opts.project);
 }
 
-export { findReferences, formatReferences, parseRelated, rejectQuickActions };
+export { DEFAULT_PROJECT, findReferences, formatReferences, parseProject, parseRelated, rejectQuickActions };
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 async function main() {
